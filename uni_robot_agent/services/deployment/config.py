@@ -85,7 +85,7 @@ def positive(value):
 def validate_deployment(args):
     service = getattr(args, 'service', None) or 'env'
     direct_settings = (getattr(args,'rgb_history_seconds',0) or getattr(args,'direct_sim_seconds',None)
-                       or getattr(args,'direct_wall_seconds',None) or getattr(args,'rua_source_root',None))
+                       or getattr(args,'charger_physics',None) or getattr(args,'direct_wall_seconds',None) or getattr(args,'rua_source_root',None))
     if direct_settings and (service != 'env' or getattr(args,'integration',None) != 'robodojo'):
         raise ValueError('Temporal RGB and Direct deployment options require a RoboDojo environment')
     if service != 'env' and getattr(args, 'integration', None):
@@ -142,6 +142,7 @@ def add_launch_arguments(parser, *, managed=False):
     if '--layout' not in parser._option_string_actions:
         parser.add_argument('--layout', type=Path)
     parser.add_argument('--layout-sha256')
+    parser.add_argument('--charger-physics', choices=['native', 'candidate-v1'])
     parser.add_argument('--task-dir', type=Path)
     if '--seed' not in parser._option_string_actions:
         parser.add_argument('--seed', type=int)
@@ -219,6 +220,7 @@ class DeploymentConfig(RuntimeConfig):
     layout_sha256: str | None = None
     layout_set: int | None = Field(default=None, ge=0)
     continuous_recording: bool = False
+    charger_physics: Literal["native", "candidate-v1"] | None = None
     task_dir: Path | None = None
     seed: int | None = None
     cameras: list[str] | None = None

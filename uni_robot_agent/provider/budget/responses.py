@@ -17,8 +17,11 @@ class SolLimits(Limits):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.model not in {'gpt-6.1-sol', 'gpt-6.2-sol'} or self.effort != 'high':
-            raise ValueError('Only frozen Sol/high is prepared')
+        historical = self.model in {'gpt-6.1-sol', 'gpt-6.2-sol'} and self.effort == 'high'
+        medium_direct = (getattr(self, 'control_mode', None) == 'direct_sync'
+                         and self.model in {'gpt-6.2-astra', 'gpt-6.2-sol'} and self.effort == 'medium')
+        if not (historical or medium_direct):
+            raise ValueError('Unprepared Responses model or effort')
         if (Decimal(self.input_usd_per_million) < Decimal('5.5')
                 or Decimal(self.output_usd_per_million) < 11
                 or Decimal(self.cached_input_usd_per_million) < Decimal('0.11')
@@ -61,7 +64,8 @@ class DirectSolLimits(SolLimits):
         super().__post_init__()
         if self.max_output_tokens > 128000 or self.max_input_tokens + self.max_output_tokens > 1050000:
             raise ValueError('Direct limits exceed the frozen Sol model capacity')
-        if (self.input_usd_per_million,self.output_usd_per_million,self.cached_input_usd_per_million)!=('5.5','11','0.11'):
+        expected_rates = ('22', '44', '0.44') if self.model == 'gpt-6.2-astra' else ('5.5', '11', '0.11')
+        if (self.input_usd_per_million, self.output_usd_per_million, self.cached_input_usd_per_million) != expected_rates:
             raise ValueError('Direct accounting rates are frozen in its tier-aware settlement policy')
 
     @property
@@ -74,8 +78,8 @@ class DirectSolLimits(SolLimits):
 
     def cost(self, inputs, outputs):
         long = inputs > 272000
-        amount = Decimal(inputs) * Decimal('5.5') * (2 if long else 1)
-        amount += Decimal(outputs) * Decimal('11') * (Decimal('1.5') if long else 1)
+        amount = Decimal(inputs) * Decimal(self.input_usd_per_million) * (2 if long else 1)
+        amount += Decimal(outputs) * Decimal(self.output_usd_per_million) * (Decimal('1.5') if long else 1)
         return int(amount.to_integral_value(rounding=ROUND_CEILING))
 
 
@@ -113,6 +117,8 @@ class DirectSolBudgetGate(SolBudgetGate):
         amount *= 2 if inputs > 272000 else 1
         amount += Decimal(outputs) * 10 * (Decimal('1.5') if inputs > 272000 else 1)
         amount *= Decimal('1.1')
+        if self.ledger.limits.model == 'gpt-6.2-astra':
+            amount *= 4  # Standard Astra rates scale every Sol token category by four.
         return self.ledger.settle(identity, inputs, outputs,
             charged_microdollars=int(amount.to_integral_value(rounding=ROUND_CEILING)))
 

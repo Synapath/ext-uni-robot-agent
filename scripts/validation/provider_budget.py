@@ -1,6 +1,7 @@
 """Provider ownership, billing ambiguity and native Messages regressions; CPU only."""
 from copy import deepcopy
 from dataclasses import asdict, replace
+from itertools import product
 import json
 from pathlib import Path
 import tempfile
@@ -21,7 +22,7 @@ from uni_robot_agent.context.messages import project_observations
 class ProviderBudgetChecks(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.ledger = Ledger(Path(self.tmp.name)/'ledger.db', Limits())
+        self.ledger = Ledger(Path(self.tmp.name)/'ledger.db', Limits(budget_policy='hard'))
         self.ledger.claim('one')
         self.events = []
         self.client = ModelClient('http://127.0.0.1:1/v1',
@@ -199,8 +200,8 @@ class NativeLoopbackChecks(unittest.TestCase):
         from starlette.responses import JSONResponse
         from uni_robot_agent.services.hosting import HttpServer, create_app
         from uni_robot_agent.provider.budget.service import serve_gate
-        for kind in ('responses','messages'):
-            with self.subTest(protocol=kind),tempfile.TemporaryDirectory() as tmp:
+        for kind, policy in product(('responses', 'messages'), ('soft', 'hard')):
+            with self.subTest(protocol=kind, policy=policy),tempfile.TemporaryDirectory() as tmp:
                 seen=[];router=APIRouter()
                 @router.post('/{path:path}')
                 async def native(request:Request,path:str):
@@ -213,6 +214,9 @@ class NativeLoopbackChecks(unittest.TestCase):
                         'usage':{'input_tokens':100,'output_tokens':5}}
                 vendor=HttpServer(create_app(router),'127.0.0.1');vendor.start_background()
                 limits=Limits() if kind=='responses' else DirectFableLimits()
+                if policy == 'hard':
+                    limits = replace(limits, budget_policy='hard')
+                self.assertEqual(limits.budget_policy, policy)
                 ledger=Ledger(Path(tmp)/'ledger.db',limits);ledger.claim('one')
                 gate=(BudgetGate if kind=='responses' else MessagesBudgetGate)(ledger,'one',None)
                 key=Path(tmp)/'fixture.key';key.write_text('sk-unusable-test');key.chmod(0o600)
@@ -231,7 +235,10 @@ class NativeLoopbackChecks(unittest.TestCase):
                         self.assertEqual(result.status_code,200,result.text)
                         self.assertEqual(client.post(url+'/unprepared',json=body,
                             headers={'Authorization':'Bearer local-only'}).status_code,403)
-                    self.assertEqual(len(seen),2)
+                    expected_paths = [kind]
+                    if policy == 'hard':
+                        expected_paths.insert(0, gate.count_path.lstrip('/'))
+                    self.assertEqual([path for path, _, _ in seen], ['v1/' + path for path in expected_paths])
                     if kind=='responses':
                         self.assertIs(seen[-1][2]['parallel_tool_calls'],False)
                     self.assertEqual(ledger.snapshot()['generation_attempts'],1)
@@ -240,7 +247,7 @@ class NativeLoopbackChecks(unittest.TestCase):
                         self.assertNotIn('local-only',json.dumps(headers))
                         self.assertEqual(headers.get('authorization') if kind=='responses' else headers.get('x-api-key'),
                                          'Bearer sk-unusable-test' if kind=='responses' else 'sk-unusable-test')
-                    self.assertEqual(len(service.gateway.trace_records[0]['provider_attempts']),2)
+                    self.assertEqual(len(service.gateway.trace_records[0]['provider_attempts']),len(expected_paths))
                 finally:
                     service.shutdown();vendor.stop();ledger.db.close()
 

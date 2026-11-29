@@ -53,12 +53,24 @@ reuse a wall deadline accumulated during offline debugging.
 `ProviderConnection` provides direct count/probe access through the same client;
 its caller owns admission. Injecting `gate.forward` is for offline fixtures only.
 
-Admission validates model/effort/tools, counts selected input, reserves conservative
-input/output cost, generates, checks terminal usage, settles once, then delivers.
-Policy hashes, one-shot claims, fingerprints and pending reservations prevent
-budget reset or generation replay. Missing usage or ambiguous sending retains
-the reservation and stops. Lost downstream delivery also stops. Live simulator
-preservation/resume after retry exhaustion is not implemented.
+Set `limits.budget_policy` to `"soft"` (default) or `"hard"` in the experiment
+protocol. Both keep one durable call identity, validate model/effort/tools,
+enforce the output-token ceiling, wall deadline and request count, and settle
+the terminal usage before delivery.
+
+- **Soft** sends one generation while settled spend is strictly below both the
+  episode and batch thresholds. It makes no input-count call. The final valid
+  response is delivered even when its charge takes the ledger to or past a
+  threshold. The next generation is refused, including after restart. Input
+  size is checked on return. A lost response or usage outside the supported
+  price profile leaves an unpriced call, blocks further dispatch and makes the
+  total unknown. The snapshot still reports known `settled_usd`.
+- **Hard** first counts input, checks its limit and reserves the most expensive
+  allowed input/output combination. Ambiguous usage retains that reservation.
+  Select hard explicitly to reopen a historical hard ledger.
+
+An episode at $9.90 with a $10 soft threshold can deliver a $0.25 response
+and finish at $10.15. Neither mode replays a generation on ambiguous delivery.
 
 `RetryPolicy(max_retries=3, initial_delay_s=1, backoff_multiplier=2, max_delay_s=8)`
 allows three **additional** attempts. Multiplier1 gives fixed delays; N0 disables

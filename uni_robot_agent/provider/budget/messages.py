@@ -30,7 +30,8 @@ class FableLimits(Limits):
     def __post_init__(self):
         from decimal import Decimal
         super().__post_init__()
-        if self.model != "claude-fable-5-2" or self.effort != "high":
+        direct_medium = getattr(self, "control_mode", None) == "direct_sync" and self.effort == "medium"
+        if self.model != "claude-fable-5-2" or not (self.effort == "high" or direct_medium):
             raise ValueError("Only frozen Fable 5.2/high is prepared")
         if Decimal(self.input_usd_per_million) < Decimal('17.6') or Decimal(self.output_usd_per_million) < 44:
             raise ValueError("Rates must cover one-hour cache writes and geography surcharge")

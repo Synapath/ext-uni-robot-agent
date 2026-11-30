@@ -9,7 +9,7 @@ class BudgetClockTests(unittest.TestCase):
     def test_deferred_clock_is_one_shot_and_never_refunds_setup_or_old_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             now = [100.0]
-            ledger = Ledger(Path(tmp)/'clock.sqlite3', Limits(wall_seconds=2700), clock=lambda: now[0])
+            ledger = Ledger(Path(tmp)/'clock.sqlite3', Limits(wall_seconds=2700, budget_policy='hard'), clock=lambda: now[0])
             try:
                 ledger.claim('deferred', defer_clock=True)
                 now[0] += 3600  # Deployment/debug time cannot consume rollout time.

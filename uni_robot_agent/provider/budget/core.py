@@ -9,7 +9,7 @@ import stat
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal, ROUND_CEILING
 from pathlib import Path
 from typing import Callable
@@ -38,8 +38,11 @@ class Limits:
     max_input_tokens: int = 64000
     max_output_tokens: int = 16384
     wall_seconds: int = 1200
+    budget_policy: str = field(default="soft", kw_only=True)
 
     def __post_init__(self):
+        if self.budget_policy not in ("soft", "hard"):
+            raise ValueError("budget_policy")
         for name in ("batch_usd", "episode_usd", "input_usd_per_million", "output_usd_per_million"):
             value = Decimal(getattr(self, name))
             if not value.is_finite() or value <= 0:
@@ -64,7 +67,11 @@ class Limits:
 
     @property
     def digest(self):
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode()).hexdigest()
+        policy = asdict(self)
+        if self.budget_policy == "hard":
+            # Historical ledgers used the same hard policy without a mode field.
+            del policy["budget_policy"]
+        return hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
 
 
 class Ledger:
@@ -152,14 +159,16 @@ class Ledger:
             if count >= self.limits.max_requests:
                 raise Stop("request_limit")
 
-    def reserve(self, episode: str, inputs: int, outputs: int, *, fingerprint: str | None = None):
-        integer(inputs, "input_tokens")
+    def reserve(self, episode: str, inputs: int | None, outputs: int, *, fingerprint: str | None = None):
+        hard = self.limits.budget_policy == "hard"
+        if hard or inputs is not None:
+            integer(inputs, "input_tokens")
         integer(outputs, "output_tokens")
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 self.check(episode)
-                if inputs > self.limits.max_input_tokens or outputs > self.limits.max_output_tokens:
+                if (inputs is not None and inputs > self.limits.max_input_tokens) or outputs > self.limits.max_output_tokens:
                     raise Stop("token_limit")
                 count, used = self.db.execute(
                     "SELECT COUNT(*), COALESCE(SUM(COALESCE(charged, reserved)),0) FROM call WHERE episode=?",
@@ -171,12 +180,13 @@ class Ledger:
                     raise Stop("unsettled_request")
                 if fingerprint and self.db.execute("SELECT 1 FROM request_identity WHERE digest=?", (fingerprint,)).fetchone():
                     raise Stop("generation_replay_refused")
-                amount = self.limits.cost(inputs, outputs)
+                amount = self.limits.cost(inputs, outputs) if hard else None
                 batch = self.db.execute("SELECT COALESCE(SUM(COALESCE(charged,reserved)),0) FROM call").fetchone()[0]
-                if used + amount > Decimal(self.limits.episode_usd) * 1000000:
-                    raise Stop("episode_budget_limit")
-                if batch + amount > Decimal(self.limits.batch_usd) * 1000000:
-                    raise Stop("batch_budget_limit")
+                for spent, cap, reason in ((used, self.limits.episode_usd, "episode_budget_limit"),
+                                           (batch, self.limits.batch_usd, "batch_budget_limit")):
+                    threshold = Decimal(cap) * 1000000
+                    if spent >= threshold or (hard and spent + amount > threshold):
+                        raise Stop(reason)
                 identity = uuid.uuid4().hex
                 self.db.execute("INSERT INTO call VALUES (?, ?, ?, NULL, 'reserved', ?, ?)",
                                 (identity, episode, amount, inputs, outputs))
@@ -189,30 +199,54 @@ class Ledger:
                 raise
 
     def settle(self, identity: str, inputs: int, outputs: int, *, charged_microdollars=None):
+        if inputs > self.limits.input_ceiling and self.limits.budget_policy == "soft":
+            raise Stop("usage_outside_pricing_profile")
         upper = self.limits.cost(inputs, outputs)
-        charge = upper if charged_microdollars is None else integer(charged_microdollars, 'charge')
+        charge = upper if charged_microdollars is None else integer(charged_microdollars, "charge")
         if charge > upper:
-            raise Stop('settlement_above_price_bound')
+            raise Stop("settlement_above_price_bound")
         with self.lock:
-            row = self.db.execute("SELECT episode,reserved,state,input_tokens,output_tokens FROM call WHERE id=?", (identity,)).fetchone()
-            if row is None or row[2] != "reserved":
-                raise Stop("invalid_settlement")
-            self.db.execute("UPDATE call SET charged=?,state='settled',input_tokens=?,output_tokens=? WHERE id=?",
-                            (charge, inputs, outputs, identity))
-            if charge > row[1]:
-                self.stop(row[0], "usage_exceeded_reservation")
-                raise Stop("usage_exceeded_reservation")
-            if inputs > row[3] or outputs > row[4]:
-                self.stop(row[0], "usage_exceeded_token_bounds")
-                raise Stop("usage_exceeded_token_bounds")
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute("SELECT episode,reserved,state,input_tokens,output_tokens FROM call WHERE id=?",
+                                      (identity,)).fetchone()
+                if row is None or row[2] != "reserved":
+                    raise Stop("invalid_settlement")
+                episode, reserved, _, input_bound, output_bound = row
+                self.db.execute("UPDATE call SET charged=?,state='settled',input_tokens=?,output_tokens=? WHERE id=?",
+                                (charge, inputs, outputs, identity))
+                reason = None
+                if reserved is not None and charge > reserved:
+                    reason = "usage_exceeded_reservation"
+                elif inputs > (self.limits.max_input_tokens if input_bound is None else input_bound) or outputs > output_bound:
+                    reason = "usage_exceeded_token_bounds"
+                if reason:
+                    self.stop(episode, reason)
+                elif self.limits.budget_policy == "soft":
+                    episode_spend, batch_spend = self.db.execute(
+                        "SELECT SUM(CASE WHEN episode=? THEN charged ELSE 0 END), SUM(charged) FROM call",
+                        (episode,)).fetchone()
+                    if episode_spend >= Decimal(self.limits.episode_usd) * 1000000:
+                        self.stop(episode, "episode_budget_limit")
+                    elif batch_spend >= Decimal(self.limits.batch_usd) * 1000000:
+                        self.stop(episode, "batch_budget_limit")
+                self.db.execute("COMMIT")
+            except BaseException:
+                self.db.execute("ROLLBACK")
+                raise
+            if reason:
+                raise Stop(reason)
 
     def snapshot(self):
         with self.lock:
-            used, pending, count = self.db.execute("""SELECT
+            used, pending, count, settled, unknown = self.db.execute("""SELECT
                 COALESCE(SUM(COALESCE(charged,reserved)),0),
-                COALESCE(SUM(CASE WHEN charged IS NULL THEN reserved ELSE 0 END),0),COUNT(*) FROM call""").fetchone()
-            return {"accounting": "conservative_microdollars_not_provider_bill", "charged_or_reserved_usd": used / 1e6,
-                    "unsettled_reserved_usd": pending / 1e6, "generation_attempts": count,
+                COALESCE(SUM(CASE WHEN charged IS NULL THEN reserved ELSE 0 END),0),COUNT(*),
+                COALESCE(SUM(charged),0),COUNT(CASE WHEN reserved IS NULL AND charged IS NULL THEN 1 END) FROM call""").fetchone()
+            return {"accounting": "conservative_microdollars_not_provider_bill", "budget_policy": self.limits.budget_policy,
+                    "settled_usd": settled / 1e6, "unpriced_requests": unknown,
+                    "charged_or_reserved_usd": None if unknown else used / 1e6,
+                    "unsettled_reserved_usd": None if unknown else pending / 1e6, "generation_attempts": count,
                     "episodes": [dict(zip(("id", "started", "stop_reason"), row))
                                  for row in self.db.execute("SELECT * FROM episode")], "policy_sha256": self.limits.digest}
 
@@ -326,15 +360,18 @@ class BudgetGate:
             try:
                 self.ledger.check_generation(self.episode)
                 prepared, count_body = self.prepare(body)
-                status, _, raw = self.forward_request(self.count_path, count_body, headers or {})
-                if status != 200:
-                    raise Stop("input_count_failed")
-                try:
-                    inputs = integer(json.loads(raw).get("input_tokens"), "input_count")
-                except (ValueError, AttributeError):
-                    raise Stop("invalid_input_count") from None
+                input_bound = None
+                if self.ledger.limits.budget_policy == "hard":
+                    status, _, raw = self.forward_request(self.count_path, count_body, headers or {})
+                    if status != 200:
+                        raise Stop("input_count_failed")
+                    try:
+                        inputs = integer(json.loads(raw).get("input_tokens"), "input_count")
+                    except (ValueError, AttributeError):
+                        raise Stop("invalid_input_count") from None
+                    input_bound = self.input_bound(inputs)
                 fingerprint = hashlib.sha256(json.dumps(count_body, sort_keys=True).encode()).hexdigest()
-                identity = self.ledger.reserve(self.episode, self.input_bound(inputs), prepared[self.output_field],
+                identity = self.ledger.reserve(self.episode, input_bound, prepared[self.output_field],
                                                fingerprint=fingerprint)
                 status, headers, raw = self.forward_request(self.generation_path, prepared, headers or {})
                 if status != 200:

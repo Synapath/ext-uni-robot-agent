@@ -85,16 +85,30 @@ class ExecutionResult:
     error: str | None = None
     feedback: dict = field(default_factory=dict)
     last_reply: Any = None
+    guard_event: dict[str, Any] | None = None
+    recovery_facts: dict[str, Any] = field(default_factory=dict)
+    last_confirmed_step: int | None = None
+    confirmed_state_version: int | None = None
+    discarded_remaining_proposal: bool = True
 
     def public(self):
-        return {**self.feedback, "requested_actions": self.requested_samples, "executed_actions": self.completed_samples,
+        data = {**self.feedback, "requested_actions": self.requested_samples, "executed_actions": self.completed_samples,
                 "acknowledged_commands": self.acknowledged_commands,
                 "execution_started": self.execution_started,
                 "duration_s": self.duration_s if self.duration_known else None,
                 "execution_status": self.status, "stop_reason": self.stop_reason,
                 "no_execution": not self.execution_started and self.status != "unknown",
                 "execution_uncertain": self.status == "unknown", "error": self.error,
-                "discarded_remaining_proposal": True}
+                "discarded_remaining_proposal": self.discarded_remaining_proposal}
+        if self.guard_event is not None:
+            data["guard_event"] = dict(self.guard_event)
+        if self.last_confirmed_step is not None:
+            data["last_confirmed_step"] = self.last_confirmed_step
+        if self.confirmed_state_version is not None:
+            data["confirmed_state_version"] = self.confirmed_state_version
+        if self.recovery_facts:
+            data["recovery_facts"] = dict(self.recovery_facts)
+        return data
 
 
 class HybridBinding(Protocol):

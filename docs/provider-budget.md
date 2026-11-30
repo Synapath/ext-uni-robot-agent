@@ -116,3 +116,11 @@ not current model access, current billing prices or robot success rates.
 
 Vendor references: [Messages token counting](https://platform.claude.com/docs/en/build-with-claude/token-counting)
 and [thinking/tool workflows](https://platform.claude.com/docs/en/build-with-claude/extended-thinking).
+
+The Direct Responses gate supports medium effort for GPT-6.2 Sol and Astra.
+Astra requires its own input, output and cached-input ceilings (22, 44 and
+0.44 US dollars per million tokens, including the accounting margin). The
+standard rate for each Astra token category is four times the corresponding
+Sol rate. The Direct Messages gate accepts medium effort for Fable 5.2.
+Each transport verifies the effort on the effective request before generation
+and the model identity on the terminal response.

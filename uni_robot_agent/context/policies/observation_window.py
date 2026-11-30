@@ -32,12 +32,6 @@ class ObservationWindowPolicy:
             raise ValueError("observation_window requires explicit history, not previous_response_id")
         before = estimate_context(request.body, tokens_per_image=self.image_allowance)
         item_ids = tuple(f"item_{index:04d}" for index in range(len(request.items)))
-        # Native compaction must see the full history, including original images.
-        if request.preserve_history:
-            return ContextDecision(request=request, policy=self.name, version=self.version,
-                                   truncated=False, estimated_tokens_before=before["text"]+before["images"],
-                                   estimated_tokens_after=before["text"]+before["images"],
-                                   kept_item_ids=item_ids, reason="preserve_history", options=self.options)
         items = deepcopy(list(request.items))
         views = observations(items, request.wire_format)
         # Last occurrence wins if multiple results refer to the same immutable snapshot.
@@ -55,7 +49,8 @@ class ObservationWindowPolicy:
         effective = request.with_items(items) if evicted else request
         after = estimate_context(effective.body, tokens_per_image=self.image_allowance)
         total = after["text"]+after["images"]
-        if self.maximum is not None and total > self.maximum:
+        # Allow native compaction to summarize text that exceeds the window budget.
+        if not request.preserve_history and self.maximum is not None and total > self.maximum:
             raise ValueError("Protected history exceeds observation_window budget; use native compaction "
                              f"or increase the budget (estimated={total}, maximum={self.maximum})")
         return ContextDecision(request=effective, policy=self.name, version=self.version,

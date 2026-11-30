@@ -17,6 +17,8 @@ def validate(args):
         raise ValueError('Local RoboDojo deployment requires --task')
     if getattr(args, 'camera_calibration', None) is False and getattr(args, 'depth', None) is not False:
         raise ValueError('--no-camera-calibration requires --no-depth')
+    if getattr(args, 'charger_physics', None) and getattr(args, 'task', None) != 'plug_in_charger':
+        raise ValueError('--charger-physics requires plug_in_charger')
     if getattr(args, 'runtime_profile', None):
         raise ValueError('RoboDojo does not use --runtime-profile')
 
@@ -27,7 +29,8 @@ def external_data(args):
     native = args.native_root.expanduser().resolve()
     assets = (args.assets_dir or native / 'Assets').expanduser().resolve()
     return dict(native_root=str(native), assets_dir=str(assets),
-                continuous_recording=getattr(args, "continuous_recording", False))
+                continuous_recording=getattr(args, "continuous_recording", False),
+                charger_physics=getattr(args, "charger_physics", None))
 
 
 def prepare(context):
@@ -83,7 +86,8 @@ def verify(runtime):
     info = check_python(runtime.python, ['scipy', 'trimesh', 'sklearn', 'h5py', 'omegaconf', 'hydra'],
                         environment=runtime.environment)
     native, assets = Path(runtime.data['native_root']), Path(runtime.data['assets_dir'])
-    resolve_native_root(native, continuous_recording=runtime.data.get('continuous_recording', False))
+    resolve_native_root(native, continuous_recording=runtime.data.get('continuous_recording', False),
+                        charger_physics=runtime.data.get('charger_physics'))
     if (native / 'Assets').resolve() != assets.resolve():
         raise ValueError('The official checkout must resolve Assets to the prepared assets')
     for directory in ('Robots', 'Object', 'Material', 'Eval_Layout'):
@@ -127,6 +131,8 @@ def plan(args, runtime, output, run_id):
     command = [runtime.python, '-m', 'uni_robot_agent.integrations.robodojo.environment.server',
         '--native-root', str(native), '--task', task, '--layout', str(layout), '--layout-sha256', digest,
         '--output-dir', str(output / 'environment'), '--run-id', run_id, '--host', args.host, '--port', str(port)]
+    if getattr(args, 'charger_physics', None):
+        command.extend(['--charger-physics', args.charger_physics])
     layout_set = getattr(args, 'layout_set', None)
     if layout_set is not None:
         command.extend(['--layout-set', str(layout_set)])

@@ -8,6 +8,7 @@ Replace only its reset-only client during construction; never implement actor ca
 from pathlib import Path
 import subprocess
 
+CHARGER_COMMIT = "06960d97714c9288f536d61a4c0394ad537d2182"
 CAPTURE_COMMIT = "1cac4202bfe22e76861700cefc9cf5dd1779e827"
 NATIVE_COMMIT = "ee67a1468510da7624a089164402359f2afc72c8"
 # This per-call target-span guard is not a hardware limit or collision-free guarantee.
@@ -41,7 +42,7 @@ def reset_episode(env, layout, *, seed=0, slot=0):
         raise RuntimeError('Native RoboDojo reset seed differs from the requested seed')
 
 
-def create_native(task, app, output, *, root, seed=0, layout_set=0):
+def create_native(task, app, output, *, root, seed=0, layout_set=0, charger_physics=None):
     import yaml
     from omegaconf import OmegaConf
     from src.eval_client import eval_env
@@ -66,6 +67,10 @@ def create_native(task, app, output, *, root, seed=0, layout_set=0):
         eval_num=1,
         physx_monitor_enabled=True,
     )
+    if charger_physics is not None:
+        if task != "plug_in_charger" or charger_physics not in {"native", "candidate-v1"}:
+            raise ValueError("Charger physics requires plug_in_charger and a supported profile")
+        evaluation["charger_physics"] = charger_physics
     cfg = {
         name: load(config_root / name / (evaluation["config"][name] + ".yml"))
         for name in ("sim", "scene", "robot", "camera")
@@ -141,7 +146,7 @@ def native_call(env, operation, *, allow_released=False):
     return operation(env)
 
 
-def resolve_native_root(root, *, continuous_recording=False):
+def resolve_native_root(root, *, continuous_recording=False, charger_physics=None):
     """Accept only the pinned, unmodified official checkout and its submodules."""
     if root is None:
         raise ValueError("--native-root must point to the official RoboDojo checkout")
@@ -157,6 +162,10 @@ def resolve_native_root(root, *, continuous_recording=False):
     if Path(git("rev-parse", "--show-toplevel")).resolve() != root:
         raise ValueError("--native-root must be the RoboDojo Git checkout root")
     expected = CAPTURE_COMMIT if continuous_recording else NATIVE_COMMIT
+    if charger_physics is not None:
+        if charger_physics not in {"native", "candidate-v1"}:
+            raise ValueError("Unsupported charger physics profile")
+        expected = CHARGER_COMMIT
     if git("rev-parse", "HEAD") != expected:
         raise ValueError(f"RoboDojo requires commit {expected} for the selected capture mode")
     git("diff", "--quiet", "HEAD", "--ignore-submodules=none")

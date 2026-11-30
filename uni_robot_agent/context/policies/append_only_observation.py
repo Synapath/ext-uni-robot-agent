@@ -193,7 +193,7 @@ class AppendOnlyObservationPolicy:
                 content.extend([{'type': 'input_text', 'text': '[RUA CURRENT LOCALIZATION OVERLAY]'+
                                  ('\n'+image['transport'] if image['transport'] else '')}, image['image']])
             effective['input'].append({'type': 'message', 'role': 'user', 'content': content})
-        if effective.get('model') == 'gpt-6.2-sol':
+        if effective.get('model') in {'gpt-6.2-sol', 'gpt-6.2-astra'}:
             # GPT-6.2 appends the instructions field after input. Place the
             # stable instruction in the first input item for prefix reuse.
             effective['input'].insert(0, {'type': 'message', 'role': 'developer',
@@ -219,7 +219,7 @@ def validate_effective_request(body, *, profile):
     profile = require_profile(profile)
     cameras = profile.cameras
     instruction = body.get('instructions', '')
-    if body.get('model') == 'gpt-6.2-sol':
+    if body.get('model') in {'gpt-6.2-sol', 'gpt-6.2-astra'}:
         head = next(iter(body['input']), {})
         if head.get('role') != 'developer' or instruction:
             raise ValueError('stable_developer_message_required')

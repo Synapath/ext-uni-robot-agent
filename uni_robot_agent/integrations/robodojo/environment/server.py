@@ -83,6 +83,8 @@ def _serve(adapter, args, app, *, integration="robodojo"):
     from uni_robot_agent.services.hosting import HttpServer, create_app
 
     adapter.start()
+    if getattr(args, "charger_physics", None):
+        adapter.env.start_charger_retention(args.output_dir / "charger-retention.jsonl")
     owner = _OwnerThreadBackend(adapter)
     info = EpisodeInfo(episode_id=args.run_id, task=args.task, environment=owner.description,
                        integration=integration, capabilities=["motion", "capture", "joint_prefix", "preview"],
@@ -92,7 +94,8 @@ def _serve(adapter, args, app, *, integration="robodojo"):
                                  "layout": str(args.layout),
                                  "layout_sha256": args.layout_sha256,
                                  "instruction": adapter.read_state().metadata["instruction"],
-                                 "skill_namespace": "robodojo"})
+                                 "skill_namespace": "robodojo",
+                                 **({"charger_physics": args.charger_physics} if getattr(args, "charger_physics", None) else {})})
     service = EnvironmentService(owner, info, ArtifactStore(args.output_dir))
     try:
         service.initialize()
@@ -142,6 +145,7 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
     parser.add_argument("--layout-sha256", required=True)
     parser.add_argument("--layout-set", type=int, default=0)
     parser.add_argument("--continuous-recording", action="store_true")
+    parser.add_argument("--charger-physics", choices=["native", "candidate-v1"])
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--seed", type=int, default=0,
@@ -175,6 +179,10 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
         parser.error("--no-camera-calibration requires --no-depth")
     try:
         root_options = {"continuous_recording": True} if args.continuous_recording else {}
+        if args.charger_physics:
+            if integration != "robodojo" or args.task != "plug_in_charger":
+                parser.error("--charger-physics requires the RoboDojo plug_in_charger task")
+            root_options["charger_physics"] = args.charger_physics
         native_root = runtime.resolve_native_root(args.native_root, **root_options)
     except (ValueError, OSError) as error:
         parser.error(str(error))
@@ -213,6 +221,8 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
 
         get_monitor().start(enabled=True)
         native_options = {"root": native_root, "seed": args.seed}
+        if args.charger_physics:
+            native_options["charger_physics"] = args.charger_physics
         if args.layout_set:
             native_options["layout_set"] = args.layout_set
         native = runtime.create_native(args.task, app, args.output_dir, **native_options)

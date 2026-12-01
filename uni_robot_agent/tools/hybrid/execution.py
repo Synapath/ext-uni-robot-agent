@@ -80,6 +80,7 @@ def execute_prefix(
                     result.guard_event = trigger.to_dict()
                     result.stop_reason = f"local_guard:{trigger.name}"
                     result.status = "completed"
+                    result.discarded_remaining_proposal = True
                     break
         if (result.completed_samples < len(rows) and result.status == "completed"
                 and result.guard_event is None and result.stop_reason != "native_terminal"):

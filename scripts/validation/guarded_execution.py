@@ -300,7 +300,41 @@ class GuardedExecutionCaPTests(unittest.TestCase):
             finally:
                 bridge.close()
 
-    def test_post_ack_local_guards_truncate_remaining_rows_and_support_reuse(self):
+    def test_normal_segment_boundary_reuses_cached_proposal(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            behaviors = [{"kind": "ok", "left_gap": 0.04} for _ in range(6)]
+            env, _, actor, bridge, url = _build_cap_stack(tmp, behaviors)
+            try:
+                with Robot(url=url, image_dir=tmp / "imgs") as robot:
+                    res1 = robot.tools.actor_act(
+                        instruction="transport", active_groups=["left", "right"],
+                        actions_per_chunk=3, max_chunks=1, reuse_proposal=True,
+                        local_guards=[{"name": "holder_opened", "type": "gripper_open", "arm": "left",
+                                       "threshold_m": 0.068, "require_prior_below_m": 0.05}],
+                    )
+                    ex1 = res1.data["execution"]
+                    self.assertEqual(ex1["executed_actions"], 3)
+                    self.assertIsNone(ex1.get("guard_event"))
+                    self.assertFalse(ex1["discarded_remaining_proposal"])
+                    self.assertEqual(actor.predict_calls, 1)
+
+                    # Normal segment completion without guard trigger reuses cached proposal rows.
+                    res2 = robot.tools.actor_act(
+                        instruction="transport", active_groups=["left", "right"],
+                        actions_per_chunk=2, max_chunks=1, reuse_proposal=True,
+                        local_guards=[{"name": "holder_opened", "type": "gripper_open", "arm": "left",
+                                       "threshold_m": 0.068, "require_prior_below_m": 0.05}],
+                    )
+                    ex2 = res2.data["execution"]
+                    self.assertEqual(actor.predict_calls, 1)
+                    self.assertTrue(ex2["proposal_reused"])
+                    self.assertEqual(ex2["executed_actions"], 2)
+                    self.assertEqual(ex2["last_confirmed_step"], 5)
+            finally:
+                bridge.close()
+
+    def test_post_ack_local_guard_discards_remaining_proposal_and_forces_repredict(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             # Row index 2 (step 3) opens left gripper >= 0.068 (mirrors PC04 step 116 holder_opened).
@@ -327,19 +361,21 @@ class GuardedExecutionCaPTests(unittest.TestCase):
                     self.assertEqual(ex["stop_reason"], "local_guard:holder_opened")
                     self.assertEqual(ex["guard_event"]["arm"], "left")
                     self.assertEqual(ex["guard_event"]["step"], 3)
-                    self.assertFalse(ex["discarded_remaining_proposal"])
+                    # Guard trigger MUST discard remaining proposal rows (matches cap-runtime.md contract).
+                    self.assertTrue(ex["discarded_remaining_proposal"])
                     self.assertEqual(actor.predict_calls, 1)
 
-                    # S1.5 confirms hand switched to right arm and resumes cached proposal without re-predicting.
+                    # Even with reuse_proposal=True, post-guard continuation must re-observe & re-predict.
                     res2 = robot.tools.actor_act(
                         instruction="transport", active_groups=["left", "right"],
                         actions_per_chunk=2, max_chunks=1, reuse_proposal=True,
                         local_guards=[{"name": "right_opened", "type": "gripper_open", "arm": "right", "threshold_m": 0.068}],
                     )
-                    self.assertEqual(actor.predict_calls, 1)
-                    self.assertTrue(res2.data["execution"]["proposal_reused"])
-                    self.assertEqual(res2.data["execution"]["executed_actions"], 2)
-                    self.assertEqual(res2.data["execution"]["last_confirmed_step"], 5)
+                    ex2 = res2.data["execution"]
+                    self.assertEqual(actor.predict_calls, 2)
+                    self.assertFalse(ex2["proposal_reused"])
+                    self.assertEqual(ex2["executed_actions"], 2)
+                    self.assertEqual(ex2["last_confirmed_step"], 5)
             finally:
                 bridge.close()
 

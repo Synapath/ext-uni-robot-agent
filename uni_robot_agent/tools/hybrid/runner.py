@@ -95,6 +95,7 @@ class ActorRunner:
                     executed_n = feedback["executed_actions"]
                     leftover = rows_to_run[executed_n:] + remaining_after
                     if (feedback.get("execution_status") == "completed" and not feedback.get("error")
+                            and feedback.get("guard_event") is None
                             and not episode.state.ended and leftover):
                         self._cached_proposal = {
                             "key": cache_key,
@@ -105,6 +106,7 @@ class ActorRunner:
                         summary["discarded_remaining_proposal"] = False
                     else:
                         self._cached_proposal = None
+                        feedback["discarded_remaining_proposal"] = True
                         summary["discarded_remaining_proposal"] = True
                     decision = {"mode": "cached", "steps": len(rows_to_run), "continuation": "continue", "assessment": None}
                     paths = self.previous_chunk["images"] if self.previous_chunk else {}
@@ -190,8 +192,10 @@ class ActorRunner:
                             discard_remaining=not reuse_proposal,
                         )
                         feedback = result.public()
-                        if reuse_proposal and feedback.get("execution_status") == "completed" and not feedback.get("error") and not episode.state.ended:
-                            # Retain remaining unissued rows from this validated proposal only for the confirmed state_version.
+                        if (reuse_proposal and feedback.get("execution_status") == "completed"
+                                and not feedback.get("error") and feedback.get("guard_event") is None
+                                and not episode.state.ended):
+                            # Retain remaining unissued rows ONLY across clean segment boundaries (never after a guard trigger).
                             executed_n = feedback["executed_actions"]
                             max_horizon = min(binding.action_horizon, binding.capabilities.max_actions)
                             all_rows = list(proposal.rows[:max_horizon]) if decision["mode"] == "student" else list(rows)
@@ -204,6 +208,11 @@ class ActorRunner:
                                 }
                                 feedback["discarded_remaining_proposal"] = False
                                 summary["discarded_remaining_proposal"] = False
+                        else:
+                            self._cached_proposal = None
+                            if feedback.get("guard_event") is not None:
+                                feedback["discarded_remaining_proposal"] = True
+                                summary["discarded_remaining_proposal"] = True
                     record["feedback"] = feedback
                     if result is not None and result.last_reply is not None:
                         record["execution"] = result.last_reply.model_dump(mode="json")
@@ -238,6 +247,8 @@ class ActorRunner:
                     summary["stop_reason"] = "native_terminal"
                     break
                 if feedback.get("guard_event") is not None:
+                    self._cached_proposal = None
+                    summary["discarded_remaining_proposal"] = True
                     summary["stop_reason"] = feedback["stop_reason"]
                     break
                 if decision["continuation"] != "continue":

@@ -98,7 +98,11 @@ def resolve_settings(args, integration_spec, *, explicit=(), agent_enabled=True)
         )
     policy_options = {
         "append_only_observation": {"--context-robot-profile"},
-        "observation_window": {"--context-observation-horizon", "--context-image-token-allowance"},
+        "observation_window": {
+            "--context-observation-horizon",
+            "--context-image-token-allowance",
+            "--context-max-derived-images-per-snapshot",
+        },
         "sliding_window": {"--context-target-input-tokens", "--context-keep-observation-blocks",
                            "--context-min-recent-tool-images", "--context-image-eviction-batch-size"},
     }
@@ -233,6 +237,7 @@ def resolve_context_config(args) -> dict:
             "keep_recent_blocks": args.context_keep_recent_blocks,
             "max_estimated_input_tokens": getattr(args, "context_max_input_tokens", None),
             "image_token_allowance": args.context_image_token_allowance,
+            "max_derived_images_per_snapshot": args.context_max_derived_images_per_snapshot,
         }
     return {"context_policy": policy, "context_options": options}
 
@@ -290,6 +295,7 @@ class AgentConfig(BaseModel):
     context_robot_profile: str | None = None
     context_observation_horizon: int = Field(default=2, gt=0)
     context_image_token_allowance: int = Field(default=1536, gt=0)
+    context_max_derived_images_per_snapshot: int = Field(default=4, gt=0)
     context_max_input_tokens: int | None = Field(default=None, gt=0)
     context_target_input_tokens: int | None = Field(default=None, gt=0)
     context_keep_recent_blocks: int = Field(default=4, ge=0)

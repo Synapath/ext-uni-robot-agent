@@ -58,30 +58,74 @@ class TerminalLifecycle(unittest.TestCase):
                 self.assertIsNone(get_model_exchange_error(gateway.trace_records,interrupted=True))
                 self.assertIsNotNone(get_model_exchange_error(gateway.trace_records,interrupted=False))
 
+    def finalize_fixture(self, outcome, result, *, uncertain=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            executor = Mock()
+            if uncertain:
+                executor.close.side_effect = RuntimeError("Unacknowledged physical execution")
+            assembly = SimpleNamespace(
+                executor=executor,
+                observation_profile=None,
+                integration_session=SimpleNamespace(finalize=lambda **kw: outcome),
+                allow_automatic_retry=False,
+                artifacts=ArtifactStore(root),
+                session_dir=root,
+            )
+            args = SimpleNamespace(
+                integration="fixture", agent_backend="codex", model="fixture", instruction="fixture",
+                max_turns=0, episode_timeout_s=60, reasoning_effort="high",
+            )
+            subscriptions = SimpleNamespace(close=lambda: None, errors={})
+            returned = _finalize_run(assembly, subscriptions, args, result, None, time.time())
+            return returned.exit_code, json.loads((root / "result.json").read_text())
+
     def test_actual_result_writer_keeps_native_verdict_and_late_error_separate(self):
-        for success,complete,uncertain in ((True,True,False),(False,True,False),(None,False,False),(True,True,True)):
-            with self.subTest(success=success,complete=complete,uncertain=uncertain),tempfile.TemporaryDirectory() as tmp:
-                root=Path(tmp)
-                outcome=EpisodeOutcome(success=success,metadata={'complete':complete,'native_score':1.0 if success else 0.0,'steps':2})
-                integration=SimpleNamespace(finalize=lambda **kw:outcome)
-                executor=Mock()
-                if uncertain:executor.close.side_effect=RuntimeError('Unacknowledged physical execution')
-                assembly=SimpleNamespace(executor=executor,observation_profile=None,
-                    integration_session=integration,allow_automatic_retry=False,artifacts=ArtifactStore(root),session_dir=root)
-                args=SimpleNamespace(integration='fixture',agent_backend='codex',model='fixture',instruction='fixture',
-                    max_turns=0,episode_timeout_s=60,reasoning_effort='high')
-                result=AgentResult(error='late SDK error',provider_error='late provider error')
-                subscriptions=SimpleNamespace(close=lambda:None,errors={})
-                returned=_finalize_run(assembly,subscriptions,args,result,None,time.time())
-                saved=json.loads((root/'result.json').read_text())
-                expected=success if complete and not uncertain else None
-                self.assertEqual(saved['task_success'],expected)
-                self.assertEqual(saved['error'],'late SDK error')
-                self.assertEqual(saved['provider_error'],'late provider error')
-                self.assertEqual(returned.exit_code,1)
-                if complete and not uncertain:
-                    self.assertEqual(saved['score'],1.0 if success else 0.0)
-                    self.assertIs(saved['native_complete'],True)
+        for success, complete, uncertain in (
+            (True, True, False), (False, True, False), (None, False, False), (True, True, True),
+        ):
+            with self.subTest(success=success, complete=complete, uncertain=uncertain):
+                outcome = EpisodeOutcome(
+                    success=success,
+                    metadata={"complete": complete, "native_score": 1.0 if success else 0.0, "steps": 2},
+                )
+                result = AgentResult(error="late SDK error", provider_error="late provider error")
+                exit_code, saved = self.finalize_fixture(outcome, result, uncertain=uncertain)
+                native_terminal = complete and not uncertain
+                self.assertEqual(saved["task_success"], success if native_terminal else None)
+                self.assertEqual(saved["error"], "late SDK error")
+                self.assertEqual(saved["provider_error"], "late provider error")
+                self.assertEqual(exit_code, 1)
+                self.assertEqual(saved["accepted"], native_terminal)
+                self.assertIs(saved["retryable"], False)
+                if native_terminal:
+                    self.assertEqual(saved["score"], 1.0 if success else 0.0)
+                    self.assertIs(saved["native_complete"], True)
+                else:
+                    self.assertEqual(
+                        saved["failure_category"], "execution_uncertain" if uncertain else "provider_transport",
+                    )
+
+    def test_wall_time_keeps_explicit_verdict_and_native_result_fields(self):
+        for success in (True, False, None):
+            with self.subTest(success=success):
+                metadata = {
+                    "complete": success is not None,
+                    "native_steps": 17,
+                    "native_score": 1.0 if success else 0.0,
+                    "score": 0.5,
+                }
+                if success is False:
+                    metadata["steps"] = 0
+                outcome = EpisodeOutcome(success=success, metadata=metadata)
+                _, saved = self.finalize_fixture(outcome, AgentResult(stop_reason="wall_time_limit"))
+                self.assertIs(saved["task_success"], success)
+                self.assertIs(saved["accepted"], success is not None)
+                self.assertIs(saved["native_complete"], success is not None)
+                self.assertEqual(saved["score"], metadata["native_score"])
+                self.assertEqual(saved["steps"], 0 if success is False else 17)
+                self.assertEqual(saved["agent_stop_reason"], "wall_time_limit")
+                self.assertEqual(saved["failure_category"], "wall_time_limit" if success is None else None)
 
 
 if __name__=='__main__':unittest.main()

@@ -29,7 +29,7 @@ def build_run_result(
     record = {
         "config": public_config(args),
         "task_success": outcome.success,
-        "steps": env_meta.get("steps"),
+        "steps": env_meta.get("steps", env_meta.get("native_steps")),
         "score": env_meta.get("native_score", env_meta.get("score")),
         "native_complete": env_meta.get("complete"),
         "provider_error": getattr(agent_result, "provider_error", None),
@@ -38,6 +38,7 @@ def build_run_result(
         "retryable": outcome.retryable,
         "failure_category": outcome.failure_category,
         "agent_finished": bool(agent_result.success) if agent_result else False,
+        "agent_stop_reason": getattr(agent_result, "stop_reason", None),
         "stop_reason": env_meta.get("stop_reason") or getattr(agent_result, "stop_reason", None),
         "integration": args.integration,
         "agent_backend": args.agent_backend,

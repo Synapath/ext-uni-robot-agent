@@ -1,7 +1,9 @@
 """Prepared robot-profile selection, contract rejection and clock independence."""
+from contextlib import redirect_stderr
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
+from io import StringIO
 import json
 import tempfile
 import unittest
@@ -80,6 +82,33 @@ class ProfileChecks(unittest.TestCase):
                  patch('uni_robot_agent.provider.gateway.ProviderGateway.start') as model:
                 with self.assertRaisesRegex(ValueError,'frequency_mismatch'):assemble_session(a)
                 model.assert_not_called();fake.start.assert_called_once();fake.close.assert_called_once()
+
+    def test_observation_window_owns_derived_image_limit(self):
+        from uni_robot_agent.cli import build_parser
+        from uni_robot_agent.config import resolve_config
+        from uni_robot_agent.integrations import load_integration
+
+        spec = load_integration("robodojo").get_integration_spec()
+        parser = build_parser(spec)
+        base = [
+            "run", "--integration", "robodojo", "--agent", "codex", "--model", "gpt-6.1-sol",
+            "--env-url", "http://127.0.0.1:1", "--provider-url", "http://127.0.0.1:2",
+            "--no-sam3", "--tool-profile", "direct",
+            "--context-max-derived-images-per-snapshot", "2",
+        ]
+        argv = base + ["--context-policy", "observation_window"]
+        resolved = resolve_config(parser.parse_args(argv), parser, spec, argv)
+        self.assertEqual(resolve_context_config(resolved)["context_options"]["max_derived_images_per_snapshot"], 2)
+
+        argv = base + ["--context-policy", "append_only_observation", "--context-robot-profile", X5.name]
+        stderr = StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+            resolve_config(parser.parse_args(argv), parser, spec, argv)
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn(
+            "--context-max-derived-images-per-snapshot requires --context-policy observation_window",
+            stderr.getvalue(),
+        )
 
     def test_integration_cannot_borrow_another_robot_profile(self):
         a=args();a.integration='piper_x'

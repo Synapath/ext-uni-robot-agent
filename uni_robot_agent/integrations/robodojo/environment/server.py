@@ -135,7 +135,10 @@ def _serve_started(adapter, args, app, *, integration):
                                  "skill_namespace": "robodojo",
                                  **({"charger_physics": args.charger_physics} if getattr(args, "charger_physics", None) else {})})
     artifacts = ArtifactStore(args.output_dir)
-    snapshots = SnapshotStore(artifacts, parallel_png=getattr(args, "parallel_snapshot_png", False))
+    snapshots = SnapshotStore(
+        artifacts, parallel_png=getattr(args, "parallel_snapshot_png", False),
+        fast_png=getattr(args, "fast_snapshot_png", False),
+    )
     service = EnvironmentService(owner, info, artifacts, snapshots=snapshots)
     try:
         service.initialize()
@@ -185,6 +188,8 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
     parser.add_argument("--layout-sha256", required=True)
     parser.add_argument("--layout-set", type=int, default=0)
     parser.add_argument("--continuous-recording", action="store_true")
+    parser.add_argument("--fast-snapshot-png", action="store_true",
+                        help="Use PNG compression level 1 for current RGB snapshots")
     parser.add_argument("--parallel-snapshot-png", action="store_true",
                         help="Encode up to three frozen camera views concurrently")
     parser.add_argument("--unpaced-render", action="store_true",

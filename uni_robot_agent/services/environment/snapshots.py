@@ -11,6 +11,7 @@ import hashlib
 from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from types import MappingProxyType
 
@@ -89,25 +90,28 @@ class CapturedObservation:
         )
 
 
-def _encode_png(frame: CameraFrame) -> bytes:
+def _encode_png(frame: CameraFrame, *, fast: bool = False) -> bytes:
     stream = io.BytesIO()
-    Image.fromarray(frame.rgb).save(stream, format="PNG")
+    options = {"compress_level": 1} if fast else {}
+    Image.fromarray(frame.rgb).save(stream, format="PNG", **options)
     return stream.getvalue()
 
 
-def _encode_views(cameras: Mapping[str, CameraFrame], parallel: bool) -> Iterable[bytes]:
+def _encode_views(cameras: Mapping[str, CameraFrame], parallel: bool, fast: bool) -> Iterable[bytes]:
     """Use workers only on frozen RGB arrays. Keep persistence on the caller."""
+    encode = partial(_encode_png, fast=True) if fast else _encode_png
     if not parallel or len(cameras) < 2:
-        return map(_encode_png, cameras.values())
+        return map(encode, cameras.values())
     with ThreadPoolExecutor(max_workers=min(3, len(cameras))) as pool:
-        return tuple(pool.map(_encode_png, cameras.values()))
+        return tuple(pool.map(encode, cameras.values()))
 
 
 class SnapshotStore:
     """Publish immutable snapshots without holding an environment execution lock."""
 
-    def __init__(self, artifacts: ArtifactStore, *, parallel_png: bool = False):
+    def __init__(self, artifacts: ArtifactStore, *, parallel_png: bool = False, fast_png: bool = False):
         self._parallel_png = parallel_png
+        self._fast_png = fast_png
         self.artifacts = artifacts
         self._lock = threading.RLock()
         self._latest: str | None = None
@@ -118,7 +122,7 @@ class SnapshotStore:
         observation = observation.freeze()
         cameras = {}
         # Encoding and persistence run after copying; native buffers are no longer accessed.
-        encoded = _encode_views(observation.cameras, self._parallel_png)
+        encoded = _encode_views(observation.cameras, self._parallel_png, self._fast_png)
         for (name, frame), png in zip(observation.cameras.items(), encoded, strict=True):
             cameras[name] = {
                 "rgb": self.artifacts.put_bytes(png, "image/png"),

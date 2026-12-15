@@ -1,11 +1,13 @@
 """Single-episode Isaac service. All simulator calls run on its main thread."""
 
 import argparse
+import math
 import os
 import sys
 import threading
 import traceback
 from concurrent.futures import Future
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from queue import Empty, Queue
 
@@ -75,14 +77,50 @@ class _OwnerThreadBackend:
         return self._call(self.backend.close)
 
 
+@contextmanager
+def _unpaced_render(sim, settings):
+    """Remove the Kit wall-clock wait without changing simulated time."""
+    key = "/app/runLoops/main/rateLimitEnabled"
+    enabled = settings.get(key)
+    if not isinstance(enabled, bool):
+        raise RuntimeError("Kit render rate setting unavailable")
+    before = (sim.get_physics_dt(), sim.get_rendering_dt())
+    if not all(math.isfinite(dt) and dt > 0 for dt in before):
+        raise RuntimeError("Fixed physics and rendering steps required")
+    try:
+        settings.set_bool(key, False)
+        if settings.get(key) is not False or before != (sim.get_physics_dt(), sim.get_rendering_dt()):
+            raise RuntimeError("Unpaced rendering would change the simulation clock")
+        yield
+    finally:
+        settings.set_bool(key, enabled)
+
+
 def _serve(adapter, args, app, *, integration="robodojo"):
+    adapter.start()
+    pacing = nullcontext()
+    if getattr(args, "unpaced_render", False):
+        import carb
+        from omni.kit.loop import _loop
+
+        loop = _loop.acquire_loop_interface()
+        if not loop.get_manual_mode():
+            raise RuntimeError("Unpaced rendering requires manual Kit steps")
+        native = adapter.env.sim
+        sim = getattr(native, "unwrapped", native).sim
+        pacing = _unpaced_render(sim, carb.settings.get_settings())
+    with pacing:
+        _serve_started(adapter, args, app, integration=integration)
+
+
+def _serve_started(adapter, args, app, *, integration):
     from uni_robot_agent.artifacts.store import ArtifactStore
     from uni_robot_agent.services.environment.contracts import EpisodeInfo
     from uni_robot_agent.services.environment.routes import build_router
     from uni_robot_agent.services.environment.service import EnvironmentService
+    from uni_robot_agent.services.environment.snapshots import SnapshotStore
     from uni_robot_agent.services.hosting import HttpServer, create_app
 
-    adapter.start()
     if getattr(args, "charger_physics", None):
         adapter.env.start_charger_retention(args.output_dir / "charger-retention.jsonl")
     owner = _OwnerThreadBackend(adapter)
@@ -96,7 +134,9 @@ def _serve(adapter, args, app, *, integration="robodojo"):
                                  "instruction": adapter.read_state().metadata["instruction"],
                                  "skill_namespace": "robodojo",
                                  **({"charger_physics": args.charger_physics} if getattr(args, "charger_physics", None) else {})})
-    service = EnvironmentService(owner, info, ArtifactStore(args.output_dir))
+    artifacts = ArtifactStore(args.output_dir)
+    snapshots = SnapshotStore(artifacts, parallel_png=getattr(args, "parallel_snapshot_png", False))
+    service = EnvironmentService(owner, info, artifacts, snapshots=snapshots)
     try:
         service.initialize()
         server = HttpServer(create_app(build_router(service)), host=args.host, port=args.port)
@@ -145,6 +185,10 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
     parser.add_argument("--layout-sha256", required=True)
     parser.add_argument("--layout-set", type=int, default=0)
     parser.add_argument("--continuous-recording", action="store_true")
+    parser.add_argument("--parallel-snapshot-png", action="store_true",
+                        help="Encode up to three frozen camera views concurrently")
+    parser.add_argument("--unpaced-render", action="store_true",
+                        help="Skip Kit wall-clock pacing during fixed-step RoboDojo recording")
     parser.add_argument("--charger-physics", choices=["native", "candidate-v1"])
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--run-id", required=True)
@@ -163,11 +207,12 @@ def main(argv=None, *, integration="robodojo", runtime=native_compat):
     parser.add_argument("--direct-sim-seconds", type=float)
     parser.add_argument("--direct-wall-seconds", type=float)
     args = parser.parse_args(argv)
+    if args.unpaced_render and (integration != "robodojo" or not args.continuous_recording):
+        parser.error("--unpaced-render requires RoboDojo with --continuous-recording")
     try:
         native_compat.validate_seed(args.seed)
     except ValueError as error:
         parser.error(str(error))
-    import math
     if not math.isfinite(args.rgb_history_seconds) or not 0 <= args.rgb_history_seconds <= 2:
         parser.error("--rgb-history-seconds must be finite and between 0 and 2")
     if not math.isfinite(args.rgb_history_hz) or not 0 < args.rgb_history_hz <= 25:

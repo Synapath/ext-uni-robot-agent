@@ -131,6 +131,25 @@ When a caller supplies the layout set, readiness verifies the value reported by
 the native evaluator. The native server accepts `--layout-set` and
 `--continuous-recording` for these options.
 
+The standalone RoboDojo environment server accepts three optional switches.
+All default to off and apply only to the server process.
+
+- `--parallel-snapshot-png` encodes the current frozen RGB frames in up to
+  three worker threads per publication. The caller writes the original PNG
+  format in camera order. Historical frames, depth, calibration, timestamps
+  and command processing are unchanged. Allow extra CPU and memory per capture.
+- `--fast-snapshot-png` sets PNG compression level 1 for the current RGB
+  frames. It can be combined with parallel encoding. Decoding preserves
+  the pixels. Files and transfers may be larger, and encoded bytes, hashes
+  and artifact identifiers may change. Historical RGB and depth encoding
+  retain their defaults.
+- `--unpaced-render` disables Kit wall-clock throttling after reset for a
+  continuously recorded RoboDojo episode. The server requires manual stepping,
+  checks the physics and render intervals and restores the setting on exit.
+  Keep the recorded step count and physics clock checks enabled. This option
+  is for simulation diagnostics. Real-time deadlines can expire at different
+  simulated steps when wall-clock throughput changes.
+
 ### Realistic observation settings
 
 The paper's **Realistic** principle excludes simulator-provided depth and
